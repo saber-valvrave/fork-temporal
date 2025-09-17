@@ -90,6 +90,19 @@ type (
 )
 
 // NewTaskProcessor creates a new replication task processor.
+// NewTaskProcessor 创建并返回一个新的 TaskProcessor 实例。
+// 参数：
+//   - sourceShardID: 源 Shard 的 ID。
+//   - shardContext: 当前 Shard 的上下文对象。
+//   - historyEngine: 历史引擎实例。
+//   - config: 配置对象。
+//   - metricsHandler: 指标处理器。
+//   - replicationTaskFetcher: 复制任务获取器。
+//   - replicationTaskExecutor: 复制任务执行器。
+//   - eventSerializer: 事件序列化器。
+//   - dlqWriter: 死信队列写入器。
+// 返回值：
+//   - TaskProcessor: 新创建的任务处理器实例。
 func NewTaskProcessor(
 	sourceShardID int32,
 	shardContext historyi.ShardContext,
@@ -280,6 +293,18 @@ func (p *taskProcessorImpl) applyReplicationTask(
 	return p.handleReplicationDLQTask(ctx, request)
 }
 
+// handleSyncShardStatus 处理来自远程集群的 SyncShardStatus 同步请求。
+// 参数：
+//   - status: 远程集群发送过来的 SyncShardStatus 状态。
+// 返回值：
+//   - error: 处理过程中遇到的错误。
+//
+// 处理逻辑：
+//   1. 如果 status 为空，直接返回。
+//   2. 如果 status 的时间戳距离当前时间超过 dropSyncShardTaskTimeThreshold（10分钟），则丢弃该同步请求。
+//   3. 记录一次 SyncShardFromRemoteCounter 指标。
+//   4. 构造带超时的 context，并设置调用者信息。
+//   5. 调用 historyEngine.SyncShardStatus 进行实际的同步处理。
 func (p *taskProcessorImpl) handleSyncShardStatus(
 	status *replicationspb.SyncShardStatus,
 ) error {
@@ -303,7 +328,18 @@ func (p *taskProcessorImpl) handleSyncShardStatus(
 		StatusTime:    status.StatusTime,
 	})
 }
-
+// handleReplicationTask 处理任务处理器中的单个复制任务。
+// 在执行前会进行限流，确定用于指标的操作标签，并通过 replicationTaskExecutor 执行复制任务。
+// 该函数会根据执行结果或发生的 panic 发出相关的任务指标。
+// 对于可重试的错误，会使用带有指数退避的重试策略；同时确保 panic 被捕获、记录并作为错误上报。
+// 如果任务执行失败或发生 panic，则返回 error，否则返回 nil。
+//
+// 参数：
+//   ctx - 用于控制取消和超时的上下文。
+//   replicationTask - 需要处理的复制任务。
+//
+// 返回值：
+//   error - 如果任务执行失败或发生 panic，则返回错误；否则返回 nil。
 func (p *taskProcessorImpl) handleReplicationTask(
 	ctx context.Context,
 	replicationTask *replicationspb.ReplicationTask,
@@ -471,12 +507,21 @@ func (p *taskProcessorImpl) convertTaskToDLQTask(
 	}
 }
 
+// paginationFn 用于分页获取复制任务。
+// 该函数会向 requestChan 发送一个 replicationTaskRequest，请求新的复制任务。
+// 返回值为：
+//   - []interface{}：获取到的复制任务列表（每个元素为 *replicationspb.ReplicationTask）。
+//   - []byte：分页 token，这里未使用，始终为 nil。
+//   - error：错误信息。
 func (p *taskProcessorImpl) paginationFn(_ []byte) ([]interface{}, []byte, error) {
+	// 创建用于接收响应的通道
 	respChan := make(chan *replicationspb.ReplicationMessages, 1)
 	var lastProcessedVisTime *timestamppb.Timestamp
+	// 如果有上次处理的时间戳，则转换为 protobuf 格式
 	if !p.maxRxProcessedTimestamp.IsZero() {
 		lastProcessedVisTime = timestamppb.New(p.maxRxProcessedTimestamp)
 	}
+	// 向 requestChan 发送复制任务请求
 	p.requestChan <- &replicationTaskRequest{
 		token: &replicationspb.ReplicationToken{
 			ShardId:                     p.sourceShardID,
@@ -490,27 +535,30 @@ func (p *taskProcessorImpl) paginationFn(_ []byte) ([]interface{}, []byte, error
 	select {
 	case resp, ok := <-respChan:
 		if !ok {
+			// 通道关闭，返回空
 			return nil, nil, nil
 		}
 
+		// 尝试将 SyncShardStatus 放入 syncShardChan（非阻塞），如果满了则丢弃
 		select {
 		case p.syncShardChan <- resp.GetSyncShardStatus():
-
 		default:
-			// channel full, it is ok to drop the sync shard status
-			// since sync shard status are periodically updated
+			// syncShardChan 满，丢弃本次 sync shard status
 		}
 
+		// 将获取到的复制任务转换为 interface{} 列表
 		var tasks []interface{}
 		for _, task := range resp.GetReplicationTasks() {
 			tasks = append(tasks, task)
 		}
+		// 更新最大已接收任务 ID
 		p.maxRxReceivedTaskID = resp.GetLastRetrievedMessageId()
 		if len(tasks) == 0 {
-			// Update processed timestamp to the source cluster time when there is no replication task
+			// 如果没有任务，更新已处理时间戳为源集群时间
 			p.maxRxProcessedTimestamp = timestamp.TimeValue(resp.GetSyncShardStatus().GetStatusTime())
 		}
 
+		// 根据是否还有更多任务，调整下次拉取的 backoff 时间
 		if resp.GetHasMore() {
 			p.rxTaskBackoff = time.Duration(0)
 		} else {
@@ -519,6 +567,7 @@ func (p *taskProcessorImpl) paginationFn(_ []byte) ([]interface{}, []byte, error
 		return tasks, nil, nil
 
 	case <-p.shutdownChan:
+		// 如果收到关闭信号，返回空
 		return nil, nil, nil
 	}
 }

@@ -83,16 +83,22 @@ func (e *taskExecutorImpl) Execute(
 	switch replicationTask.GetTaskType() {
 	case enumsspb.REPLICATION_TASK_TYPE_SYNC_SHARD_STATUS_TASK:
 		// Shard status will be sent as part of the Replication message without kafka
+		// 同步分片状态任务，这里无需处理，直接跳过
 	case enumsspb.REPLICATION_TASK_TYPE_SYNC_ACTIVITY_TASK:
+		// 处理同步 Activity 任务
 		err = e.handleActivityTask(ctx, replicationTask, forceApply)
 	case enumsspb.REPLICATION_TASK_TYPE_HISTORY_METADATA_TASK:
 		// Without kafka we should not have size limits so we don't necessary need this in the new replication scheme.
+		// 历史元数据任务，在新方案下无需处理
 	case enumsspb.REPLICATION_TASK_TYPE_HISTORY_V2_TASK:
+		// 处理历史事件同步任务
 		err = e.handleHistoryReplicationTask(ctx, replicationTask, forceApply)
 	case enumsspb.REPLICATION_TASK_TYPE_SYNC_WORKFLOW_STATE_TASK:
+		// 处理同步工作流状态任务
 		err = e.handleSyncWorkflowStateTask(ctx, replicationTask, forceApply)
 	default:
 		// NOTE: not handling SyncHSMTask in this deprecated code path, task will go to DLQ
+		// 未知的任务类型，记录错误日志并返回错误
 		e.logger.Error("Unknown replication task type.", tag.ReplicationTask(replicationTask))
 		err = ErrUnknownReplicationTask
 	}
@@ -291,27 +297,30 @@ func (e *taskExecutorImpl) handleHistoryReplicationTask(
 	}
 }
 
+// handleSyncWorkflowStateTask 处理同步工作流状态任务
 func (e *taskExecutorImpl) handleSyncWorkflowStateTask(
 	ctx context.Context,
 	task *replicationspb.ReplicationTask,
 	forceApply bool,
 ) (retErr error) {
 
+	// 获取任务属性
 	attr := task.GetSyncWorkflowStateTaskAttributes()
 	executionInfo := attr.GetWorkflowState().GetExecutionInfo()
 	namespaceID := namespace.ID(executionInfo.GetNamespaceId())
 
+	// 过滤任务，判断是否需要继续处理
 	doContinue, err := e.filterTask(namespaceID, forceApply)
 	if err != nil || !doContinue {
 		return err
 	}
 
+	// 获取命名空间名称，并创建带超时的上下文
 	namespaceName, _ := e.namespaceRegistry.GetNamespaceName(namespace.ID(executionInfo.NamespaceId))
 	ctx, cancel := e.newTaskContext(ctx, namespaceName)
 	defer cancel()
 
-	// This might be extra cost if the workflow belongs to local shard.
-	// Add a wrapper of the history client to call history engine directly if it becomes an issue.
+	// 构造请求，调用 ReplicateWorkflowState 进行同步
 	request := &historyservice.ReplicateWorkflowStateRequest{
 		NamespaceId:   namespaceID.String(),
 		WorkflowState: attr.GetWorkflowState(),
@@ -320,8 +329,10 @@ func (e *taskExecutorImpl) handleSyncWorkflowStateTask(
 	_, err = e.shardContext.GetHistoryClient().ReplicateWorkflowState(ctx, request)
 	switch retryErr := err.(type) {
 	case nil:
+		// 同步成功，直接返回
 		return nil
 	case *serviceerrors.RetryReplication:
+		// 需要重试，先重发历史事件
 		resendErr := e.resendHandler.ResendHistoryEvents(
 			ctx,
 			e.remoteCluster,
@@ -335,16 +346,19 @@ func (e *taskExecutorImpl) handleSyncWorkflowStateTask(
 		)
 		switch resendErr.(type) {
 		case *serviceerror.NotFound:
-			// workflow is not found in source cluster, cleanup workflow in target cluster
+			// 源集群未找到 workflow，目标集群清理 workflow
 			return e.cleanupWorkflowExecution(ctx, retryErr.NamespaceId, retryErr.WorkflowId, retryErr.RunId)
 		case nil:
+			// 重发成功，重新同步
 			_, err = e.shardContext.GetHistoryClient().ReplicateWorkflowState(ctx, request)
 			return err
 		default:
+			// 重发失败，记录错误日志
 			e.logger.Error("error resend history for replicate workflow state", tag.Error(resendErr))
 			return err
 		}
 	default:
+		// 其他错误，直接返回
 		return err
 	}
 }

@@ -20,29 +20,30 @@ var (
 		WithExpirationInterval(throttleRetryExpirationInterval)
 )
 
+// Operation 定义了一个执行操作并可能返回错误的函数。
+// 该接口用于重试机制中，操作失败时会根据指定的策略进行重试。
 type (
-	// Operation to retry
+	// Operation 需要重试的操作，返回 error。
 	Operation func() error
 
-	// OperationCtx plays the same role as Operation but for context-aware
-	// retryable functions.
+	// OperationCtx 与 Operation 类似，但支持 context，用于可重试的函数。
 	OperationCtx func(context.Context) error
 
-	// IsRetryable handler can be used to exclude certain errors during retry
+	// IsRetryable 用于判断某个错误是否可重试的处理器。
 	IsRetryable func(error) bool
 )
 
-// ThrottleRetry is a resource aware version of Retry.
-// Resource exhausted error will be retried using a different throttle retry policy, instead of the specified one.
+// ThrottleRetry 是资源感知版本的 Retry。
+// 当遇到资源耗尽错误时，将使用不同的限流重试策略进行重试，而不是指定的策略。
 func ThrottleRetry(operation Operation, policy RetryPolicy, isRetryable IsRetryable) error {
 	ctxOp := func(context.Context) error { return operation() }
 	return ThrottleRetryContext(context.Background(), ctxOp, policy, isRetryable)
 }
 
-// ThrottleRetryContext is a context and resource aware version of Retry.
-// Context timeout/cancellation errors are never retried, regardless of IsRetryable.
-// Resource exhausted error will be retried using a different throttle retry policy, instead of the specified one.
-// TODO: allow customizing throttle retry policy and what kind of error are categorized as throttle error.
+// ThrottleRetryContext 是支持 context 和资源感知的重试版本。
+// 无论 IsRetryable 如何设置，context 的超时或取消错误都不会被重试。
+// 资源耗尽错误将使用不同的限流重试策略进行重试，而不是指定的策略。
+// TODO: 允许自定义限流重试策略以及哪些错误被归类为限流错误。
 func ThrottleRetryContext(
 	ctx context.Context,
 	operation OperationCtx,
@@ -97,7 +98,7 @@ func ThrottleRetryContext(
 	return ctx.Err()
 }
 
-// IgnoreErrors can be used as IsRetryable handler for Retry function to exclude certain errors from the retry list
+// IgnoreErrors 可用作 Retry 函数的 IsRetryable 处理器，用于将某些错误排除在重试列表之外
 func IgnoreErrors(errorsToExclude []error) func(error) bool {
 	return func(err error) bool {
 		for _, errorToExclude := range errorsToExclude {

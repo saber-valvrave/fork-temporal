@@ -46,6 +46,7 @@ type (
 	// ExponentialRetryPolicy provides the implementation for retry policy using a coefficient to compute the next delay.
 	// Formula used to compute the next delay is:
 	// 	min(initialInterval * pow(backoffCoefficient, currentAttempt), maximumInterval)
+	//指数级退避重试策略
 	ExponentialRetryPolicy struct {
 		initialInterval    time.Duration
 		backoffCoefficient float64
@@ -56,12 +57,13 @@ type (
 
 	// ErrorDependentRetryPolicy is a policy that computes the next delay time based on the error returned by the
 	// operation. The delay time to use for a particular error is determined by the delayForError function.
+	//错误依赖重试策略
 	ErrorDependentRetryPolicy struct {
 		maximumAttempts int
 		jitterPct       float64
 		delayForError   func(err error) time.Duration
 	}
-
+	//恒定间隔重试策略
 	ConstantDelayRetryPolicy struct {
 		maximumAttempts int
 		jitterPct       float64
@@ -138,38 +140,43 @@ func (p *ExponentialRetryPolicy) WithMaximumAttempts(maximumAttempts int) *Expon
 }
 
 // ComputeNextDelay returns the next delay interval.  This is used by Retrier to delay calling the operation again
+// ComputeNextDelay returns the next delay interval.  This is used by Retrier to delay calling the operation again
 func (p *ExponentialRetryPolicy) ComputeNextDelay(elapsedTime time.Duration, numAttempts int, _ error) time.Duration {
-	// Check to see if we ran out of maximum number of attempts
-	// NOTE: if maxAttempts is X, return done when numAttempts == X, otherwise there will be attempt X+1
+	// 检查是否超过最大尝试次数
+	// 注意：如果最大尝试次数为X，当numAttempts==X时返回done，否则会有第X+1次尝试
 	if p.maximumAttempts != noMaximumAttempts && numAttempts >= p.maximumAttempts {
 		return done
 	}
 
-	// Stop retrying after expiration interval is elapsed
+	// 如果超过过期时间则停止重试
 	if p.expirationInterval != NoInterval && elapsedTime > p.expirationInterval {
 		return done
 	}
 
+	// 计算下一次重试的间隔，指数退避
 	nextInterval := float64(p.initialInterval) * math.Pow(p.backoffCoefficient, float64(numAttempts-1))
-	// Disallow retries if initialInterval is negative or nextInterval overflows
+	// 如果初始间隔为负或溢出则不再重试
 	if nextInterval <= 0 {
 		return done
 	}
+	// 限制最大间隔
 	if p.maximumInterval != NoInterval {
 		nextInterval = math.Min(nextInterval, float64(p.maximumInterval))
 	}
 
+	// 限制剩余的过期时间
 	if p.expirationInterval != NoInterval {
 		remainingTime := float64(math.Max(0, float64(p.expirationInterval-elapsedTime)))
 		nextInterval = math.Min(remainingTime, nextInterval)
 	}
 
-	// Bail out if the next interval is smaller than initial retry interval
+	// 如果下次间隔小于初始间隔则不再重试
 	nextDuration := time.Duration(nextInterval)
 	if nextDuration < p.initialInterval {
 		return done
 	}
 
+	// 增加jitter避免全局同步
 	nextInterval = p.addJitter(nextInterval)
 
 	return time.Duration(nextInterval)

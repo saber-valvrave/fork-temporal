@@ -16,7 +16,15 @@ type (
 )
 
 // WARNING: These IDS are persisted in the database. Do not change them.
-
+/*
+转移任务 (Transfer)：处理工作流执行的跨服务通信，如启动活动、触发子工作流等
+定时器任务 (Timer)：处理基于时间的事件，如工作流超时、活动定时器等
+复制任务 (Replication)：处理跨集群数据复制，确保多数据中心部署的一致性
+可见性任务 (Visibility)：更新搜索索引和工作流列表
+归档任务 (Archival)：处理历史事件的归档
+内存定时器 (MemoryTimer)：处理短期内存中的定时器
+出站任务 (Outbound)：处理出站通信请求
+*/
 const (
 	CategoryIDTransfer    = 1
 	CategoryIDTimer       = 2
@@ -27,6 +35,10 @@ const (
 	CategoryIDOutbound    = 7
 )
 
+/*
+即时任务 (Immediate)：需要立即处理
+计划任务 (Scheduled)：在将来某个时间点处理
+*/
 const (
 	_ CategoryType = iota // Reserved for unknown type
 	CategoryTypeImmediate
